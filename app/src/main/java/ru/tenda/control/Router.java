@@ -95,7 +95,7 @@ final class Router {
         long deadline = SystemClock.elapsedRealtime() + CHECK_TIMEOUT_MS;
         Wifi wifi = wifi(context);
         Future<Void> router = ROUTER_CHECK.submit(() -> { readTenda(wifi); return null; });
-        Future<Boolean> youtube = YOUTUBE_CHECK.submit(() -> readYoutube(wifi));
+        Future<Boolean> youtube = YOUTUBE_CHECK.submit(() -> YoutubeCheck.check(wifi.network, deadline, null));
         try {
             await(router, deadline);
             boolean online;
@@ -169,21 +169,12 @@ final class Router {
         } finally { c.disconnect(); }
     }
 
-    static boolean youtube(Wifi wifi) {
+    private static boolean youtube(Wifi wifi, Log log) {
         long deadline = SystemClock.elapsedRealtime() + CHECK_TIMEOUT_MS;
-        Future<Boolean> task = YOUTUBE_CHECK.submit(() -> readYoutube(wifi));
+        Future<Boolean> task = YOUTUBE_CHECK.submit(() -> YoutubeCheck.check(wifi.network, deadline, log));
         try { return await(task, deadline); }
         catch (IOException e) { return false; }
         finally { task.cancel(true); }
-    }
-
-    private static boolean readYoutube(Wifi wifi) {
-        try {
-            HttpURLConnection c = connection(wifi, "https://www.youtube.com/generate_204", CHECK_TIMEOUT_MS);
-            c.setInstanceFollowRedirects(false);
-            try { return c.getResponseCode() == 204; }
-            finally { c.disconnect(); }
-        } catch (IOException e) { return false; }
     }
 
     private static String login(Wifi wifi, String hash, Log log) throws IOException {
@@ -286,7 +277,14 @@ final class Router {
                 client.execute("sleep 1; ps | grep youtube | grep -v grep", 10000);
                 client.execute("iptables -t mangle -L YOUTUBEUNBLOCK -n | grep NFQUEUE", 10000);
                 log.add("Процесс запущен, правила firewall установлены.");
-                if (!youtube(wifi)) throw new IOException("YouTube generate_204 не отвечает после запуска за 3 секунды");
+                boolean reachable = false;
+                for (int attempt = 1; attempt <= 2; attempt++) {
+                    log.add("Проверка YouTube " + attempt + "/2…");
+                    boolean ok = youtube(wifi, log);
+                    reachable |= ok;
+                    log.add("Проверка " + attempt + "/2: " + (ok ? "HTTP 204, доступен" : "ответ HTTP 204 не получен"));
+                }
+                if (!reachable) throw new IOException("YouTube generate_204 не ответил при обеих проверках после запуска");
             } else {
                 client.execute("test -z \"$(" + YOUTUBE_PIDS + ")\" && test ! -e /tmp/youtubeUnblock", 10000);
                 client.execute("iptables -L OUTPUT -n", 10000);
